@@ -4,6 +4,7 @@ detached, with its output in FAKE_STATE/kaggle/log.txt.
     FAKE_STATE                  folder for this fake's bookkeeping
     FAKE_KAGGLE_NO_QUOTA=1      push fails as when the weekly GPU quota is spent
     FAKE_KAGGLE_CUT=N           the N-th run dies before printing anything (status ERROR)
+    FAKE_KAGGLE_TRACEBACK_KB=N  a failed run ends with N KB of traceback, as IPython prints after SystemExit
 """
 import json
 import os
@@ -28,6 +29,8 @@ import json, subprocess, sys
 p = json.loads(sys.argv[1])
 with open(p["log"], "w", encoding="utf-8") as log:
     rc = 1 if p["cut"] else subprocess.call([sys.executable, p["script"]], stdout=log, stderr=subprocess.STDOUT)
+    if rc and not p["cut"] and p["traceback_kb"]:
+        log.write("SystemExit                    Traceback (most recent call last)\n" * (p["traceback_kb"] * 16))
 open(p["rc"], "w").write(str(rc))
 '''
 
@@ -50,7 +53,8 @@ if args[:2] == ["kernels", "push"]:
     kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
           if os.name == "nt" else {"start_new_session": True})
     subprocess.Popen([sys.executable, "-c", RUNNER, json.dumps({"log": str(state / "log.txt"), "rc": str(state / "rc.txt"),
-                      "script": str(script), "cut": cut})], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      "script": str(script), "cut": cut,
+                      "traceback_kb": int(os.environ.get("FAKE_KAGGLE_TRACEBACK_KB", "0"))})], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, **kw)
     print(f"Kernel version {data['runs']} successfully pushed.  Please check progress at https://www.kaggle.com/code/x")
 elif args[:2] == ["kernels", "status"]:

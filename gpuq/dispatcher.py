@@ -506,7 +506,9 @@ class Dispatcher:
         elif st != "complete" and any(m in tail.lower() for m in kaggle.QUOTA_MARKERS):
             self.finish("kaggle", job, "no_quota", tail)
         else:
-            self.finish("kaggle", job, jobs.classify(tail), tail)
+            # The whole log of this run, not its tail: IPython prints the SystemExit of a failed setup as a long
+            # traceback after gpuq's marker, and in the last 6000 characters the failure looked like a cut.
+            self.finish("kaggle", job, jobs.classify(text), tail)
 
     # ---------------------------------------------------------------- main loop
     def code_moved(self) -> bool:

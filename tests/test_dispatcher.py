@@ -93,6 +93,17 @@ def test_cuts_are_relaunched_and_errors_stop_after_max_failures(world, monkeypat
     assert "[gpuq] job exited with code 3" in show(world["ops"], "runs", "y/attempt-02.log").decode()
 
 
+def test_a_kaggle_setup_failure_under_a_long_traceback_is_a_setup_error(world, monkeypatch):
+    # On Kaggle IPython prints the SystemExit of a failed setup as a traceback of about 20 KB after gpuq's
+    # marker. Classified on the last 6000 characters, a 403 from GitHub was relaunched as a cut.
+    monkeypatch.setenv("FAKE_KAGGLE_TRACEBACK_KB", "20")
+    set_queue(world, {"id": "s", "cmd": "python job.py", "setup": "exit 5", "platform": "kaggle", "max_failures": 1})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "s") == ("failed",))
+    r = d.state["jobs"]["s"]
+    assert r["last_outcome"] == "setup_error" and r["attempts"] == 1 and not r.get("interruptions")
+
+
 def test_no_gpu_on_colab_sends_an_auto_job_to_kaggle_and_cpu_jobs_skip_colab(world, monkeypatch):
     monkeypatch.setenv("FAKE_COLAB_NO_GPU", "1")
     set_queue(world, {"id": "g", "cmd": "python job.py"})
