@@ -104,6 +104,29 @@ def test_a_kaggle_setup_failure_under_a_long_traceback_is_a_setup_error(world, m
     assert r["last_outcome"] == "setup_error" and r["attempts"] == 1 and not r.get("interruptions")
 
 
+def test_colab_without_a_gpu_still_runs_a_cpu_job_queued_behind_a_gpu_job(world, monkeypatch):
+    monkeypatch.setenv("FAKE_COLAB_NO_GPU", "1")
+    set_queue(world, {"id": "g", "cmd": "python job.py", "platform": "colab"},
+              {"id": "c", "cmd": "python job.py", "gpu": "CPU", "platform": "colab"})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "c") == ("done",))
+    assert d.state["jobs"]["c"]["platform"] == "colab" and d.state["jobs"]["g"]["status"] == "pending"
+    assert d.state["unavailable"]["colab"] > time.time() and d.state.get("no_gpu_since")   # still resting for GPUs
+    d.mark_unavailable("colab", 100)                       # a lost login rests the whole lane
+    assert not d.available("colab") and not d.available("colab", cpu=True)
+    d.mark_unavailable("colab", 100, why="gpu")
+    assert not d.available("colab") and d.available("colab", cpu=True)
+
+
+def test_kaggle_without_gpu_quota_still_runs_cpu_jobs(world, monkeypatch):
+    monkeypatch.setenv("FAKE_KAGGLE_NO_QUOTA", "1")
+    set_queue(world, {"id": "q", "cmd": "python job.py", "platform": "kaggle"},
+              {"id": "k", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "k") == ("done",))
+    assert d.state["jobs"]["q"]["status"] == "pending" and d.state["unavailable"]["kaggle"] > time.time()
+
+
 def test_no_gpu_on_colab_sends_an_auto_job_to_kaggle_and_cpu_jobs_skip_colab(world, monkeypatch):
     monkeypatch.setenv("FAKE_COLAB_NO_GPU", "1")
     set_queue(world, {"id": "g", "cmd": "python job.py"})

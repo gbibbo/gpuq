@@ -44,6 +44,9 @@ def test_lanes_pinning_dependencies_and_cpu_routing(s):
     assert jobs.pick(q, st, "kaggle", s)["id"] == "cpu"
     s2 = {**s, "colab": {**s["colab"], "cpu_jobs": True}}
     assert jobs.pick(q, st, "colab", s2)["id"] == "cpu"
+    st0 = {"jobs": {}, "lanes": {"colab": None, "kaggle": None}}
+    assert jobs.pick(q, st0, "kaggle", s, cpu_only=True)["id"] == "cpu"    # a lane resting for GPUs: CPU only
+    assert jobs.pick(q, st0, "colab", s, cpu_only=True) is None
     st = {"jobs": {"base": {"status": "done"}, "lora": {"status": "retrying", "platform": "kaggle"}}, "lanes": {}}
     assert jobs.deps_state(q[2], st) == "waiting" and jobs.pick(q, st, "colab", s)["id"] == "extra"
     st["jobs"]["lora"]["status"] = "done"

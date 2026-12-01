@@ -253,15 +253,21 @@ class Dispatcher:
         except Exception as exc:
             log(f"log publish failed: {exc!r}")
 
-    def available(self, lane: str) -> bool:
+    def available(self, lane: str, cpu: bool = False) -> bool:
+        """Whether the lane may start a job. A lane that rests for want of a GPU (Colab gave none, Kaggle's
+        weekly GPU quota is spent) still starts CPU jobs when cpu is True."""
         if lane == "kaggle" and not self.kaggle_ready():
             return False
         if lane == "colab" and not self.s["colab"]["enabled"]:
             return False
-        return time.time() >= self.state["unavailable"].get(lane, 0)
+        if time.time() >= self.state["unavailable"].get(lane, 0):
+            return True
+        return cpu and self.state.get("rest_why", {}).get(lane) == "gpu"
 
-    def mark_unavailable(self, lane: str, seconds: float):
+    def mark_unavailable(self, lane: str, seconds: float, why: str = "lane"):
+        """The lane rests for seconds. why is "gpu" when only GPU jobs are refused, "lane" when all are."""
         self.state["unavailable"][lane] = time.time() + seconds
+        self.state.setdefault("rest_why", {})[lane] = why
 
     def job_dir(self, job_id: str) -> Path:
         d = self.state_dir / "jobs" / job_id
@@ -311,13 +317,13 @@ class Dispatcher:
             if not rec.get("attempts"):
                 rec.pop("platform", None)  # an auto job that never ran may go to the other lane
             if outcome == "no_gpu":
-                self.mark_unavailable(lane, self.t["colab_no_gpu_cooldown_s"])
+                self.mark_unavailable(lane, self.t["colab_no_gpu_cooldown_s"], why="gpu")
                 since = self.state.setdefault("no_gpu_since", time.time())
                 if time.time() - since > self.t["no_gpu_notify_after_s"] and not self.state.get("no_gpu_notified"):
                     self.notify("Colab gives no GPU", "Colab has not given a GPU for more than 3 h. Still trying")
                     self.state["no_gpu_notified"] = True
             elif outcome == "no_quota":
-                self.mark_unavailable(lane, self.t["kaggle_no_quota_cooldown_s"])
+                self.mark_unavailable(lane, self.t["kaggle_no_quota_cooldown_s"], why="gpu")
                 self.notify("Kaggle quota", "Kaggle takes no more GPU runs for now. Trying again in 6 h")
             else:
                 self.mark_unavailable(lane, self.t["auth_cooldown_s"])
@@ -326,7 +332,7 @@ class Dispatcher:
             self.state["jobs"][job["id"]] = rec
             self.publish(f"{lane}: {job['id']} {outcome}")
             return
-        if lane == "colab":
+        if lane == "colab" and not jobs.is_cpu(job):  # a CPU job run while Colab gives no GPU proves nothing
             self.state.pop("no_gpu_since", None)
             self.state.pop("no_gpu_notified", None)
         rec, message = jobs.apply_outcome(job, rec, outcome)
@@ -600,9 +606,11 @@ class Dispatcher:
         lane_settings = {**self.s, "kaggle": {**self.s["kaggle"], "enabled": self.kaggle_ready()}}
         colab_up = self.available("colab")  # busy is still up: an auto GPU job then waits for Colab
         for lane in jobs.LANES:
-            if self.state["lanes"].get(lane) or not self.available(lane):
+            if self.state["lanes"].get(lane) or not self.available(lane, cpu=True):
                 continue
-            job = jobs.pick(queue, self.state, lane, lane_settings, colab_up=colab_up)
+            # A lane resting for want of a GPU still runs CPU jobs, so they do not wait behind a GPU job.
+            job = jobs.pick(queue, self.state, lane, lane_settings, colab_up=colab_up,
+                            cpu_only=not self.available(lane))
             if job is not None:
                 self.start(lane, job)
         if not any(self.state["lanes"].values()) and self.state.get("note") != "idle":

@@ -77,13 +77,16 @@ def deps_state(job: dict, state: dict) -> str:
     return "ok"
 
 
-def pick(queue: list, state: dict, lane: str, settings: dict, colab_up: bool = True):
-    """First runnable job for a free lane, in queue order, or None. colab_up as in allowed()."""
+def pick(queue: list, state: dict, lane: str, settings: dict, colab_up: bool = True, cpu_only: bool = False):
+    """First runnable job for a free lane, in queue order, or None. colab_up as in allowed(). cpu_only when
+    the lane rests for want of a GPU and can still run CPU jobs."""
     recs = state.get("jobs", {})
     busy = {v.get("job") for v in state.get("lanes", {}).values() if v}
     for job in queue:
         rec = recs.get(job["id"], {})
         if job.get("cancel") or rec.get("status") in FINISHED + ("blocked",) or job["id"] in busy:
+            continue
+        if cpu_only and not is_cpu(job):
             continue
         if deps_state(job, state) != "ok":
             continue

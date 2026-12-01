@@ -76,7 +76,8 @@ still open). The private dataset is the way around it. Keep it private.
 
 When Colab gives no GPU, the Colab lane rests 30 minutes and the job goes back to the queue, where Kaggle
 can take it. When Kaggle's weekly quota is spent, the Kaggle lane rests 6 hours. Neither counts against
-the job.
+the job. A lane that rests for want of a GPU still starts CPU jobs, so a CPU job queued behind a GPU job
+does not wait for the rest to end. When the Colab CLI lost its Google login the lane rests for every job.
 
 ## Security
 
