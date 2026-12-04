@@ -103,6 +103,8 @@ def cmd_add(args, root, s):
     for key in ("repo", "ref", "max_failures", "max_interruptions", "timeout_h"):
         if getattr(args, key) is not None:
             entry[key] = getattr(args, key)
+    if args.high_mem:
+        entry["high_mem"] = True
     if args.no_setup:
         entry["setup"] = ""
     elif args.setup is not None:
@@ -242,6 +244,7 @@ def main(argv=None) -> int:
     a.add_argument("--max-failures", type=int)
     a.add_argument("--max-interruptions", type=int)
     a.add_argument("--timeout-h", type=float)
+    a.add_argument("--high-mem", action="store_true", help="Colab only: ask for the high-RAM machine shape (needs Colab Pro)")
     sub.add_parser("list", help="print the queue")
     st = sub.add_parser("status", help="what the dispatcher reports")
     st.add_argument("--json", action="store_true")

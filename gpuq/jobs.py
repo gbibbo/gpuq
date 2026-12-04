@@ -6,7 +6,7 @@ A queue entry (branch jobs, file queue.json, edited with `gpuq add` and `gpuq ca
      "setup": null, "platform": "auto", "gpu": "T4", "depends_on": [], "max_failures": 2,
      "max_interruptions": 10, "timeout_h": 12, "cancel": false}
 
-Only id and cmd are required. setup null means `pip install -r requirements.txt` when the file exists.
+Only id and cmd are required. "high_mem": true (optional) asks Colab for its high-RAM shape (Colab Pro). setup null means `pip install -r requirements.txt` when the file exists.
 gpu "CPU" asks for a machine without accelerator. platform is colab, kaggle or auto. An auto job
 takes Colab, because Colab does not spend Kaggle's weekly GPU quota. An auto GPU job takes Kaggle only
 when Colab cannot run it (disabled, no GPU, no login) and waits while Colab is busy, unless

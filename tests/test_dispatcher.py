@@ -363,3 +363,13 @@ def test_watchdog_cuts_a_silent_exec_and_spares_a_chatty_one(tmp_path):
     chatty = [sys.executable, "-c", "import time\nfor i in range(6):\n print(i, flush=True); time.sleep(0.5)\n"]
     rc, tail = D.run_watched(chatty, 60, tmp_path / "chatty.log", silence_s=1.5, watch_s=0.2)
     assert rc == 0 and "stopped the command" not in tail
+
+
+def test_high_mem_is_asked_only_for_jobs_that_want_it(world, monkeypatch):
+    set_queue(world, {"id": "hm", "cmd": "python job.py", "platform": "colab", "high_mem": True},
+              {"id": "std", "cmd": "python job.py", "platform": "colab", "depends_on": ["hm"]})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "hm", "std") == ("done", "done"))
+    book = json.loads((world["tmp"] / "fake" / "colab.json").read_text())
+    gpu_news = [a for a in book["new_args"] if "--gpu" in a]
+    assert "--high-mem" in gpu_news[0] and "--high-mem" not in gpu_news[1]

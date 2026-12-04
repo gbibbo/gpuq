@@ -372,6 +372,8 @@ class Dispatcher:
         session = self.s["colab"]["session"]
         log_path = self.attempt_log(job["id"], n)
         gpu = [] if jobs.is_cpu(job) else ["--gpu", job["gpu"]]
+        if job.get("high_mem"):
+            gpu.append("--high-mem")   # Colab CLI: high-RAM machine shape, needs Colab Pro; only jobs that ask for it
         rc, out = self._colab("new", "-s", session, *gpu, timeout=900, log_path=log_path)
         if rc != 0:
             self._colab("stop", "-s", session, timeout=180)

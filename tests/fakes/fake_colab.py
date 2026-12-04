@@ -30,6 +30,8 @@ args = sys.argv[1:]
 cmd = args[0] if args else ""
 data["calls"].append(cmd)
 if cmd == "new":
+    data.setdefault("new_args", []).append(args[1:])
+if cmd == "new":
     if "--gpu" in args and os.environ.get("FAKE_COLAB_NO_GPU"):
         save()
         print("Error: no GPU backend is available right now")
