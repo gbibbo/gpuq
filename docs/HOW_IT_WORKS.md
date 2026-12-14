@@ -172,6 +172,15 @@ on 14 November 2026 a version stayed in "Starting..." for two hours. So when a K
 would be worse. After you click Cancel run, Kaggle can take a minute to show it, and gpuq records the job as
 cancelled at its next check. Give Kaggle jobs a `--timeout-h` close to what they need.
 
+**A run Kaggle keeps in its queue.** While Kaggle has no machine for a run, `kaggle kernels status` says
+`QUEUED` and the page says "Starting...". Kaggle's 12 hours only count once the run starts, so gpuq never cuts a
+queued run by the clock and never pushes another version next to it. From 11 to 14 December 2026 the
+dispatcher did both, taking QUEUED for running: one job piled up six versions, each waiting for a T4 with
+the weekly quota untouched. Now, after 30 minutes in the queue gpuq tells your phone once, with the page.
+If you click Cancel run there without `gpuq cancel`, the job goes back to the queue without counting an
+attempt, and GPU jobs skip Kaggle for 3 hours while CPU jobs go on. The timeout notice and the 13 hour cut
+count from when the run left the queue.
+
 **Numbers differ slightly between platforms.** The same model in FP16 gives results that differ in the
 third or fourth decimal between a Colab T4 and Kaggle's two T4s with different CUDA versions. That is why
 a job that started on one platform stays there.

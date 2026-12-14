@@ -35,8 +35,10 @@ TIMING = {
     "watch_s": 30, "poll_timeout_s": 240,
     "poll_failures": 6,             # consecutive failed polls before the attempt counts as cut
     "beat_s": 300,
-    "kaggle_max_run_s": 13 * 3600,  # Kaggle stops sessions at 12 h
+    "kaggle_max_run_s": 13 * 3600,  # Kaggle stops sessions at 12 h, counted from when the run left the queue
     "kaggle_status_notify_s": 1800, # this long without an answer from `kaggle kernels status`, tell the phone once
+    "kaggle_queued_notify_s": 1800, # a run this long in Kaggle's queue (no machine for it), tell the phone once
+    "kaggle_no_gpu_cooldown_s": 3 * 3600,  # after a run cancelled in the queue, GPU jobs skip Kaggle this long
     "colab_no_gpu_cooldown_s": 1800, "kaggle_no_quota_cooldown_s": 6 * 3600, "auth_cooldown_s": 3600,
     "no_gpu_notify_after_s": 3 * 3600,
     "queue_restart_after_s": 900,   # this long without the queue, and every such period after, restart
@@ -316,7 +318,13 @@ class Dispatcher:
             rec["status"] = "retrying" if rec.get("attempts") else "pending"
             if not rec.get("attempts"):
                 rec.pop("platform", None)  # an auto job that never ran may go to the other lane
-            if outcome == "no_gpu":
+            if outcome == "no_gpu" and lane == "kaggle":
+                hours = self.t["kaggle_no_gpu_cooldown_s"] / 3600
+                self.mark_unavailable(lane, self.t["kaggle_no_gpu_cooldown_s"], why="gpu")
+                self.notify("Kaggle gives no GPU", f"{job['id']} was cancelled while Kaggle kept it waiting for a "
+                            f"machine. It goes back to the queue, and GPU jobs skip Kaggle for {hours:g} h. CPU jobs "
+                            "go on")
+            elif outcome == "no_gpu":
                 self.mark_unavailable(lane, self.t["colab_no_gpu_cooldown_s"], why="gpu")
                 since = self.state.setdefault("no_gpu_since", time.time())
                 if time.time() - since > self.t["no_gpu_notify_after_s"] and not self.state.get("no_gpu_notified"):
@@ -447,13 +455,32 @@ class Dispatcher:
         with self.lock:
             save_json(self.state_path, self.state)
 
+    def _kaggle_queued_watch(self, job: dict, lane: dict):
+        """Kaggle keeps a pushed run QUEUED while it has no machine for it, and the CLI can neither stop it nor
+        start it. Such a run is never cut by the clock: Kaggle's 12 h limit only counts once a run is running,
+        and a new version pushed on top queues next to the old one. In December 2026 that piled up six
+        versions of one job, each waiting for a T4 with the weekly quota untouched, because the dispatcher
+        took QUEUED for running and pushed again every 13 h. So the lane keeps following the run and the phone
+        is told once, with the page to cancel it. Cancelled there, the job goes back to the queue."""
+        waited = time.time() - lane["since"]
+        if waited < self.t["kaggle_queued_notify_s"] or lane.get("queued_notified"):
+            return
+        lane["queued_notified"] = True
+        with self.lock:
+            save_json(self.state_path, self.state)
+        self.notify("gpuq", f"{job['id']} has waited {int(waited // 60)} min in Kaggle's queue: Kaggle gives it no "
+                    f"machine. gpuq pushes nothing on top of it. Cancel it at https://www.kaggle.com/code/"
+                    f"{self.kernel_ref()} (Cancel run): the job goes back to the queue and GPU jobs skip Kaggle "
+                    f"for {self.t['kaggle_no_gpu_cooldown_s'] / 3600:g} h")
+
     def _kaggle_overdue_watch(self, job: dict, lane: dict):
-        """Kaggle cannot be stopped from the CLI, and a run that does not end (stuck while starting, hung, or
-        just slow) keeps the lane and may spend weekly GPU hours until Kaggle stops it at 12 h. So when it
-        passes the job's own timeout_h the phone is told once, with the page to cancel it. The lane stays busy
-        until Kaggle reports an end: pushing a new version on top of a live run would be worse."""
+        """Kaggle cannot be stopped from the CLI, and a run that does not end (hung, or just slow) keeps the
+        lane and may spend weekly GPU hours until Kaggle stops it at 12 h. So when it passes the job's own
+        timeout_h the phone is told once, with the page to cancel it. The lane stays busy until Kaggle reports
+        an end: pushing a new version on top of a live run would be worse. Time in Kaggle's queue does not
+        count; _kaggle_queued_watch covers it."""
         limit = float(job.get("timeout_h") or 12) * 3600
-        elapsed = time.time() - lane["since"]
+        elapsed = time.time() - lane.get("ran_since", lane["since"])
         if elapsed <= limit or lane.get("overdue_notified"):
             return
         lane["overdue_notified"] = True
@@ -477,14 +504,21 @@ class Dispatcher:
             return
         if job.get("cancel") and not self.state["jobs"].get(job["id"], {}).get("cancel_notified"):
             self.state["jobs"].setdefault(job["id"], {})["cancel_notified"] = True
-            self.notify("gpuq", f"{job['id']} is running on Kaggle, which cannot be stopped from the CLI. Stop it at "
+            self.notify("gpuq", f"{job['id']} is on Kaggle, which cannot be stopped from the CLI. Stop it at "
                         f"https://www.kaggle.com/code/{self.kernel_ref()} (Cancel run). gpuq will record it as cancelled")
         rc, out = self._kaggle("kernels", "status", self.kernel_ref(), timeout=120)
         self._kaggle_status_watch(job, lane, rc == 0)
-        st = kaggle.state(out) if rc == 0 else "running"
-        if st == "running":
+        st = kaggle.state(out) if rc == 0 else "unknown"  # a failed status keeps the run followed
+        if st == "running" and "ran_since" not in lane:
+            lane["ran_since"] = time.time()  # left Kaggle's queue: from here Kaggle's 12 h count
+            with self.lock:
+                save_json(self.state_path, self.state)
+        if st == "queued":
+            self._kaggle_queued_watch(job, lane)
+            return
+        if st in ("running", "unknown"):
             self._kaggle_overdue_watch(job, lane)
-            if time.time() - lane["since"] > self.t["kaggle_max_run_s"]:
+            if time.time() - lane.get("ran_since", lane["since"]) > self.t["kaggle_max_run_s"]:
                 self.finish("kaggle", job, "interrupted", "the Kaggle run passed 13 h")
             elif time.time() - self.last_log_publish.get((job["id"], n), 0) >= self.t["log_publish_s"]:
                 live_path = self.job_dir(job["id"]) / f"kaggle-live-{n:02d}.log"
@@ -507,7 +541,10 @@ class Dispatcher:
         with open(log_path, "a", encoding="utf-8") as fh:
             fh.write(text)
         tail = text[-6000:]
-        if job.get("cancel") or st == "cancelled":
+        if st == "cancelled" and not job.get("cancel") and "ran_since" not in lane:
+            # cancelled by hand on the page while Kaggle kept it queued: not the job's fault
+            self.finish("kaggle", job, "no_gpu", tail)
+        elif job.get("cancel") or st == "cancelled":
             self.finish("kaggle", job, "cancelled", tail)
         elif st != "complete" and any(m in tail.lower() for m in kaggle.QUOTA_MARKERS):
             self.finish("kaggle", job, "no_quota", tail)

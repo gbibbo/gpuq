@@ -34,8 +34,11 @@ def build_kernel(folder: Path, script: str, user: str, kernel: str, dataset: str
 
 
 def state(status_line: str) -> str:
-    """'running', 'complete', 'error' or 'cancelled' from `kaggle kernels status`."""
+    """'queued', 'running', 'complete', 'error' or 'cancelled' from `kaggle kernels status`. 'queued' is a
+    run still waiting for a machine (KernelWorkerStatus.QUEUED; the web page says "Starting...")."""
     s = status_line.lower()
+    if "queued" in s:
+        return "queued"
     if "complete" in s:
         return "complete"
     if "cancel" in s:

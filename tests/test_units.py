@@ -292,6 +292,6 @@ def test_kaggle_kernel_folder_and_notebook(tmp_path):
     assert cpu["enable_gpu"] is False and cpu["machine_shape"] == ""
     assert kaggle.state('me/k has status "KernelWorkerStatus.COMPLETE"') == "complete"
     assert kaggle.state('"KernelWorkerStatus.CANCEL_ACKNOWLEDGED"') == "cancelled"
-    assert kaggle.state('"KernelWorkerStatus.QUEUED"') == "running"
+    assert kaggle.state('"KernelWorkerStatus.QUEUED"') == "queued" and kaggle.state('"KernelWorkerStatus.RUNNING"') == "running"
     raw = json.dumps([{"stream_name": "stdout", "data": "a\n"}, {"stream_name": "stderr", "data": "b\n"}]).encode()
     assert kaggle.log_text(raw) == "a\nb\n" and kaggle.log_text(b"plain") == "plain"

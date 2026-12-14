@@ -5,6 +5,8 @@ detached, with its output in FAKE_STATE/kaggle/log.txt.
     FAKE_KAGGLE_NO_QUOTA=1      push fails as when the weekly GPU quota is spent
     FAKE_KAGGLE_CUT=N           the N-th run dies before printing anything (status ERROR)
     FAKE_KAGGLE_TRACEBACK_KB=N  a failed run ends with N KB of traceback, as IPython prints after SystemExit
+    FAKE_KAGGLE_QUEUED=N        a pushed run waits in Kaggle's queue (status QUEUED) for N status calls, then
+                                starts; N=-1 keeps it there. FAKE_STATE/kaggle/cancel stands for Cancel run
 """
 import json
 import os
@@ -34,6 +36,14 @@ with open(p["log"], "w", encoding="utf-8") as log:
 open(p["rc"], "w").write(str(rc))
 '''
 
+
+def launch(run):
+    kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
+          if os.name == "nt" else {"start_new_session": True})
+    subprocess.Popen([sys.executable, "-c", RUNNER, json.dumps(run)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+
+
 if args[:2] == ["kernels", "push"]:
     folder = Path(args[args.index("-p") + 1])
     meta = json.loads((folder / "kernel-metadata.json").read_text())
@@ -50,17 +60,30 @@ if args[:2] == ["kernels", "push"]:
     for f in ("log.txt", "rc.txt"):
         (state / f).unlink(missing_ok=True)
     cut = str(data["runs"]) == os.environ.get("FAKE_KAGGLE_CUT")
-    kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
-          if os.name == "nt" else {"start_new_session": True})
-    subprocess.Popen([sys.executable, "-c", RUNNER, json.dumps({"log": str(state / "log.txt"), "rc": str(state / "rc.txt"),
-                      "script": str(script), "cut": cut,
-                      "traceback_kb": int(os.environ.get("FAKE_KAGGLE_TRACEBACK_KB", "0"))})], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, **kw)
+    run = {"log": str(state / "log.txt"), "rc": str(state / "rc.txt"), "script": str(script), "cut": cut,
+           "traceback_kb": int(os.environ.get("FAKE_KAGGLE_TRACEBACK_KB", "0"))}
+    (state / "cancel").unlink(missing_ok=True)
+    if os.environ.get("FAKE_KAGGLE_QUEUED"):
+        data["queued"] = {"run": run, "left": int(os.environ["FAKE_KAGGLE_QUEUED"])}
+        save()
+    else:
+        launch(run)
     print(f"Kernel version {data['runs']} successfully pushed.  Please check progress at https://www.kaggle.com/code/x")
 elif args[:2] == ["kernels", "status"]:
+    q = data.get("queued")
+    if q and (state / "cancel").exists():
+        data.pop("queued")
+        status = "CANCEL_ACKNOWLEDGED"
+    elif q and q["left"] != 0:
+        q["left"] -= 1 if q["left"] > 0 else 0
+        status = "QUEUED"
+    else:
+        if q:
+            data.pop("queued")
+            launch(q["run"])
+        rc = state / "rc.txt"
+        status = "RUNNING" if not rc.exists() else ("COMPLETE" if rc.read_text().strip() == "0" else "ERROR")
     save()
-    rc = state / "rc.txt"
-    status = "RUNNING" if not rc.exists() else ("COMPLETE" if rc.read_text().strip() == "0" else "ERROR")
     print(f'{args[2]} has status "KernelWorkerStatus.{status}"')
 elif args[:2] == ["kernels", "output"]:
     save()

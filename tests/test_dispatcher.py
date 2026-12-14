@@ -168,6 +168,40 @@ def test_a_kaggle_run_past_its_timeout_is_told_once_and_keeps_the_lane(world, mo
     assert sum("past its timeout" in m for m in world["sent"]) == 1
 
 
+def test_a_run_kaggle_keeps_queued_is_never_pushed_again_and_cancelled_by_hand_goes_back(world, monkeypatch):
+    # December 2026: Kaggle kept T4 runs QUEUED for days with the weekly quota untouched. The dispatcher took
+    # QUEUED for running, cut each run at 13 h and pushed a new version next to it, six times over.
+    monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
+    set_queue(world, {"id": "w", "cmd": "python job.py", "platform": "kaggle"},
+              {"id": "c", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"})
+    d = make(world, monkeypatch, kaggle_max_run_s=0, kaggle_queued_notify_s=0)
+    for _ in range(5):
+        d.step()
+    book = world["tmp"] / "fake" / "kaggle" / "book.json"
+    assert d.state["lanes"]["kaggle"]["job"] == "w" and d.state["jobs"]["w"]["status"] == "running"
+    assert json.loads(book.read_text())["runs"] == 1        # nothing pushed on top of the queued run
+    told = [m for m in world["sent"] if "in Kaggle's queue" in m]
+    assert len(told) == 1 and "kaggle.com/code/" in told[0]
+    (world["tmp"] / "fake" / "kaggle" / "cancel").write_text("")   # Cancel run on the page
+    d.kaggle_env.pop("FAKE_KAGGLE_QUEUED")
+    d.t["kaggle_max_run_s"] = 13 * 3600                     # the CPU job below really runs
+    run_until(d, lambda r: statuses(r, "c") == ("done",))
+    w = d.state["jobs"]["w"]
+    assert w["status"] == "pending" and not w.get("attempts")        # not the job's fault
+    assert d.state["unavailable"]["kaggle"] > time.time() and d.state["rest_why"]["kaggle"] == "gpu"
+    assert any(m.startswith("Kaggle gives no GPU") for m in world["sent"])
+
+
+def test_a_kaggle_run_that_waits_in_the_queue_and_then_runs_is_followed_to_its_end(world, monkeypatch):
+    monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "3")
+    set_queue(world, {"id": "s", "cmd": "python job.py", "platform": "kaggle"})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "s") == ("done",))
+    assert d.state["jobs"]["s"]["attempts"] == 1
+    assert json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())["runs"] == 1
+    assert not any("in Kaggle's queue" in m for m in world["sent"])
+
+
 def test_kaggle_not_answering_the_status_is_told_once(world, monkeypatch):
     set_queue(world, {"id": "s", "cmd": "python job.py", "platform": "kaggle"})
     d = make(world, monkeypatch, kaggle_status_notify_s=0)
