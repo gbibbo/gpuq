@@ -273,7 +273,7 @@ Job ids are never reused. To run the same thing again, give it a new id (`train-
 | --- | --- |
 | See the queue and the dispatcher | `gpuq status` |
 | Output of a job | `gpuq logs <id>` |
-| Cancel a job | `gpuq cancel <id>`. A job running on Kaggle also needs **Cancel run** on kaggle.com, the notification has the link |
+| Cancel a job | `gpuq cancel <id>`. On Kaggle gpuq stops the run by deleting the launcher notebook; if Kaggle refuses, the notification has the page for **Cancel run** |
 | GitHub token expired | make a new one (section 3), then `./install.sh setup --only github kaggle_dataset` on the always-on computer |
 | Colab asks to sign in again | `docker exec -it gpuq colab sessions` on the always-on computer |
 | rclone config changed | `./install.sh setup --only storage kaggle_dataset` |

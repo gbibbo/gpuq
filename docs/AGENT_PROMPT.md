@@ -104,8 +104,8 @@ Summary of ONBOARDING.md
 11. First jobs, on the laptop. `gpuq add hello-1 --repo <you>/gpuq --cmd "python examples/hello_gpu.py"
     --no-setup`, then `gpuq status` and `gpuq logs hello-1`. Then `gpuq add toy-1 --repo <you>/gpuq
     --cmd "python examples/resumable_train.py" --no-setup --gpu CPU`. Job ids are never reused.
-12. Day to day. `gpuq status`, `gpuq logs <id>`, `gpuq cancel <id>` (Kaggle runs also need Cancel run on
-    kaggle.com). Expired GitHub token: new token, then `./install.sh setup --only github kaggle_dataset`.
+12. Day to day. `gpuq status`, `gpuq logs <id>`, `gpuq cancel <id>` (on Kaggle gpuq deletes the launcher
+    notebook to stop the run). Expired GitHub token: new token, then `./install.sh setup --only github kaggle_dataset`.
     Colab sign-in lost: `docker exec -it gpuq colab sessions`. Update: `gpuq upgrade` on the laptop (keeps
     gpuq.toml), `git push`, then `./install.sh update` on the always-on computer.
 13. Troubleshooting. Dispatcher silent: `./install.sh status` and `docker exec gpuq gpuq doctor`.

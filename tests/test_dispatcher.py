@@ -155,17 +155,29 @@ def test_kaggle_without_quota_rests_and_notifies(world, monkeypatch):
     assert any(m.startswith("Kaggle quota") for m in world["sent"])
 
 
-def test_a_kaggle_run_past_its_timeout_is_told_once_and_keeps_the_lane(world, monkeypatch):
-    # Kaggle cannot be stopped from the CLI. A run stuck while starting, or hung, spends weekly GPU hours
-    # until Kaggle stops it at 12 h, so passing the job's own timeout_h is told with the page to cancel it.
-    set_queue(world, {"id": "k", "cmd": 'python -c "import time; time.sleep(4)"', "platform": "kaggle",
-                      "timeout_h": 0.0003})                 # about one second
+def test_a_kaggle_run_past_its_timeout_is_stopped_and_counts_as_cut(world, monkeypatch):
+    # A run stuck or hung on Kaggle spends weekly GPU hours until Kaggle stops it at 12 h. Past the job's own
+    # timeout_h gpuq deletes the kernel, which takes the run with it, as the deadline does on Colab.
+    set_queue(world, {"id": "k", "cmd": 'python -c "import time; time.sleep(60)"', "platform": "kaggle",
+                      "timeout_h": 0.0003, "max_interruptions": 0})     # about one second, no second try
     d = make(world, monkeypatch)
-    run_until(d, lambda r: any("past its timeout" in m for m in world["sent"]))
-    assert d.state["lanes"]["kaggle"]["job"] == "k"       # still followed: no new run on top of a live one
-    assert "kaggle.com/code/" in next(m for m in world["sent"] if "past its timeout" in m)
+    run_until(d, lambda r: statuses(r, "k") == ("failed",), timeout=60)
+    k = d.state["jobs"]["k"]
+    assert k["last_outcome"] == "interrupted" and k["attempts"] == 1 and d.state["lanes"]["kaggle"] is None
+    book = json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())
+    assert "kernels delete" in book["calls"] and book["runs"] == 1 and "pid" not in book
+    assert "past its timeout" in d.attempt_log("k", 1).read_text()
+
+
+def test_a_kaggle_run_is_followed_when_kaggle_refuses_the_delete(world, monkeypatch):
+    set_queue(world, {"id": "k", "cmd": 'python -c "import time; time.sleep(4)"', "platform": "kaggle",
+                      "timeout_h": 0.0003})
+    d = make(world, monkeypatch)
+    real = d._kaggle
+    d._kaggle = lambda *a, **kw: (1, "500 Internal Server Error") if a[:2] == ("kernels", "delete") else real(*a, **kw)
     run_until(d, lambda r: statuses(r, "k") == ("done",))
-    assert sum("past its timeout" in m for m in world["sent"]) == 1
+    told = [m for m in world["sent"] if "refused to delete" in m]
+    assert len(told) == 1 and "kaggle.com/code/" in told[0]        # told once, and the run kept to its end
 
 
 def test_a_run_kaggle_keeps_queued_is_never_pushed_again_and_cancelled_by_hand_goes_back(world, monkeypatch):
@@ -200,6 +212,45 @@ def test_a_kaggle_run_that_waits_in_the_queue_and_then_runs_is_followed_to_its_e
     assert d.state["jobs"]["s"]["attempts"] == 1
     assert json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())["runs"] == 1
     assert not any("in Kaggle's queue" in m for m in world["sent"])
+
+
+def test_a_run_kaggle_keeps_queued_too_long_is_stopped_by_gpuq_and_goes_back(world, monkeypatch):
+    # December 2026: Kaggle gave no machine for hours, to T4 and CPU runs alike, and a person had to find the
+    # run on the page to cancel it. Now gpuq stops it itself after kaggle_queued_stop_s.
+    monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
+    set_queue(world, {"id": "g", "cmd": "python job.py", "platform": "kaggle"})
+    d = make(world, monkeypatch, kaggle_queued_stop_s=0)
+    run_until(d, lambda r: statuses(r, "g") == ("pending",) and d.state["lanes"]["kaggle"] is None)
+    g = d.state["jobs"]["g"]
+    assert not g.get("attempts")                                    # not the job's fault
+    assert d.state["rest_why"]["kaggle"] == "gpu" and d.state["unavailable"]["kaggle"] > time.time()
+    book = json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())
+    assert "kernels delete" in book["calls"] and book["runs"] == 1 and "queued" not in book
+    assert any(m.startswith("Kaggle gives no GPU") for m in world["sent"])
+
+
+def test_a_cpu_run_kaggle_keeps_queued_rests_the_whole_kaggle_lane(world, monkeypatch):
+    monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
+    set_queue(world, {"id": "c", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"},
+              {"id": "c2", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"})
+    d = make(world, monkeypatch, kaggle_queued_stop_s=0)
+    run_until(d, lambda r: statuses(r, "c") == ("pending",) and d.state["lanes"]["kaggle"] is None)
+    for _ in range(3):
+        d.step()
+    assert d.state["rest_why"]["kaggle"] == "lane" and d.state["lanes"]["kaggle"] is None   # c2 waits too
+    assert json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())["runs"] == 1
+    assert any(m.startswith("Kaggle gives no machine") for m in world["sent"])
+
+
+def test_cancel_a_running_kaggle_job_stops_it_on_kaggle(world, monkeypatch):
+    set_queue(world, {"id": "long", "cmd": "python job.py --sleep 60", "platform": "kaggle"})
+    d = make(world, monkeypatch)
+    run_until(d, lambda r: statuses(r, "long") == ("running",))
+    set_queue(world, {"id": "long", "cmd": "python job.py --sleep 60", "platform": "kaggle", "cancel": True})
+    run_until(d, lambda r: statuses(r, "long") == ("cancelled",), timeout=60)
+    book = json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())
+    assert "kernels delete" in book["calls"] and "pid" not in book and d.state["lanes"]["kaggle"] is None
+    assert not any("cannot be stopped" in m or "refused" in m for m in world["sent"])
 
 
 def test_kaggle_not_answering_the_status_is_told_once(world, monkeypatch):

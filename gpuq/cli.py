@@ -130,7 +130,8 @@ def cmd_cancel(args, root, s):
 
     edit_queue(branch(root, s, "jobs"), cancel, f"queue: cancel {args.id}")
     print(f"cancel requested for {args.id}. A running Colab job stops within a minute. "
-          "A running Kaggle job has to be stopped on kaggle.com, the dispatcher sends the link")
+          "A Kaggle job is stopped by deleting its launcher notebook on the next poll; "
+          "if Kaggle refuses, the dispatcher sends the link to stop it by hand")
 
 
 def cmd_list(args, root, s):

@@ -7,9 +7,12 @@ detached, with its output in FAKE_STATE/kaggle/log.txt.
     FAKE_KAGGLE_TRACEBACK_KB=N  a failed run ends with N KB of traceback, as IPython prints after SystemExit
     FAKE_KAGGLE_QUEUED=N        a pushed run waits in Kaggle's queue (status QUEUED) for N status calls, then
                                 starts; N=-1 keeps it there. FAKE_STATE/kaggle/cancel stands for Cancel run
+
+`kernels delete` stops the run, queued or running, and the kernel is gone until the next push, as on Kaggle.
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -40,8 +43,19 @@ open(p["rc"], "w").write(str(rc))
 def launch(run):
     kw = ({"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
           if os.name == "nt" else {"start_new_session": True})
-    subprocess.Popen([sys.executable, "-c", RUNNER, json.dumps(run)], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    p = subprocess.Popen([sys.executable, "-c", RUNNER, json.dumps(run)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    data["pid"] = p.pid
+
+
+def kill(pid):
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 if args[:2] == ["kernels", "push"]:
@@ -53,6 +67,7 @@ if args[:2] == ["kernels", "push"]:
         sys.exit(1)
     nb = json.loads((folder / meta["code_file"]).read_text(encoding="utf-8"))
     data["runs"] += 1
+    data.pop("deleted", None)
     data["last_meta"] = meta
     save()
     script = state / "run.py"
@@ -65,10 +80,21 @@ if args[:2] == ["kernels", "push"]:
     (state / "cancel").unlink(missing_ok=True)
     if os.environ.get("FAKE_KAGGLE_QUEUED"):
         data["queued"] = {"run": run, "left": int(os.environ["FAKE_KAGGLE_QUEUED"])}
-        save()
     else:
         launch(run)
+    save()
     print(f"Kernel version {data['runs']} successfully pushed.  Please check progress at https://www.kaggle.com/code/x")
+elif args[:2] == ["kernels", "delete"]:
+    data.pop("queued", None)
+    if data.get("pid"):
+        kill(data.pop("pid"))
+    data["deleted"] = True
+    save()
+    print(f"Kernel {args[2]} deleted successfully")
+elif data.get("deleted") and args[:2] in (["kernels", "status"], ["kernels", "logs"], ["kernels", "output"]):
+    save()
+    print(f"Cannot access kernel '{args[2]}' (Permission 'kernels.get' was denied).")
+    sys.exit(1)
 elif args[:2] == ["kernels", "status"]:
     q = data.get("queued")
     if q and (state / "cancel").exists():
@@ -81,6 +107,7 @@ elif args[:2] == ["kernels", "status"]:
         if q:
             data.pop("queued")
             launch(q["run"])
+            save()
         rc = state / "rc.txt"
         status = "RUNNING" if not rc.exists() else ("COMPLETE" if rc.read_text().strip() == "0" else "ERROR")
     save()

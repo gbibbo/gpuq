@@ -72,7 +72,7 @@ still open). The private dataset is the way around it. Keep it private.
 | `job_error` | your command exited with another code | retries until `max_failures` (2), then stops and notifies |
 | `setup_error` | checkout or setup failed | same as `job_error` |
 | `interrupted` | the machine was lost, the session stopped, a timeout | relaunches up to `max_interruptions` (10) |
-| `cancelled` | you ran `gpuq cancel` | stops the VM on Colab. On Kaggle you stop it on kaggle.com |
+| `cancelled` | you ran `gpuq cancel` | stops the VM on Colab, deletes the launcher notebook on Kaggle |
 
 When Colab gives no GPU, the Colab lane rests 30 minutes and the job goes back to the queue, where Kaggle
 can take it. When Kaggle's weekly quota is spent, the Kaggle lane rests 6 hours. Neither counts against
@@ -163,23 +163,25 @@ it again with the host's current settings. It repeats that every 15 minutes whil
 of reach, and after an hour it sends a notification, which also covers an expired GitHub token.
 `docker restart gpuq` does the same by hand.
 
-**No CLI cancel on Kaggle.** The Kaggle CLI (2.2.4, and 2.2.5 too) cannot stop a running notebook. `gpuq
-cancel` records the cancellation and the notification links to the page where you click **Cancel run**. A
-run that does not end keeps the Kaggle lane and may spend weekly GPU hours until Kaggle stops it at 12 hours:
-on 14 November 2026 a version stayed in "Starting..." for two hours. So when a Kaggle run passes its job's
-`timeout_h`, gpuq tells your phone once, with that page, and when `kaggle kernels status` has not answered for
-30 minutes it says so too. It keeps following the run, because pushing a new version on top of a live one
-would be worse. After you click Cancel run, Kaggle can take a minute to show it, and gpuq records the job as
-cancelled at its next check. Give Kaggle jobs a `--timeout-h` close to what they need.
+**Stopping a Kaggle run.** The Kaggle CLI (2.2.4, and 2.2.5 too) has no cancel. The API has one,
+`CancelKernelSession`, but it asks for a session id that neither the CLI nor any API answer gives (checked
+on 14 December 2026). So gpuq stops a run by deleting the launcher notebook, `kaggle kernels delete`, which
+takes the run with it, queued or running; the next push creates the notebook again under the same name, with
+a fresh version history (tried that day on a queued run). gpuq does it in three cases: `gpuq cancel`, a run
+past its job's `timeout_h` (counted from when it left Kaggle's queue; the attempt counts as cut, as the
+deadline does on Colab), and a run that Kaggle keeps in its queue too long (below). If Kaggle refuses the
+delete, gpuq keeps following the run, tells your phone once with the page where you click **Cancel run**, and
+tries again at the next check. When `kaggle kernels status` has not answered for 30 minutes it says so too.
 
 **A run Kaggle keeps in its queue.** While Kaggle has no machine for a run, `kaggle kernels status` says
-`QUEUED` and the page says "Starting...". Kaggle's 12 hours only count once the run starts, so gpuq never cuts a
-queued run by the clock and never pushes another version next to it. From 11 to 14 December 2026 the
-dispatcher did both, taking QUEUED for running: one job piled up six versions, each waiting for a T4 with
-the weekly quota untouched. Now, after 30 minutes in the queue gpuq tells your phone once, with the page.
-If you click Cancel run there without `gpuq cancel`, the job goes back to the queue without counting an
-attempt, and GPU jobs skip Kaggle for 3 hours while CPU jobs go on. The timeout notice and the 13 hour cut
-count from when the run left the queue.
+`QUEUED` and the page says "Starting...". Kaggle's 12 hours only count once the run starts, and a version
+pushed next to a queued one queues too: from 11 to 14 December 2026 the dispatcher took QUEUED for running and
+one job piled up six versions, each waiting for a T4 with the weekly quota untouched, and on 14 December a CPU
+run waited more than four hours. Now gpuq never pushes on top of a queued run. After 30 minutes it tells your
+phone once, and after an hour (`kaggle_queued_stop_s`) it stops the run itself and the job goes back to the
+queue without counting an attempt. After a GPU run, GPU jobs skip Kaggle for 3 hours while CPU jobs go on;
+after a CPU run, which says Kaggle has no machine at all, the whole Kaggle lane rests for an hour. Cancel run
+on the page does the same. The 13 hour cut counts from when the run left the queue.
 
 **Numbers differ slightly between platforms.** The same model in FP16 gives results that differ in the
 third or fourth decimal between a Colab T4 and Kaggle's two T4s with different CUDA versions. That is why
