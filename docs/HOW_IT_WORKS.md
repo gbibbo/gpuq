@@ -179,7 +179,11 @@ pushed next to a queued one queues too: from 11 to 14 December 2026 the dispatch
 one job piled up six versions, each waiting for a T4 with the weekly quota untouched, and on 14 December a CPU
 run waited more than four hours. Now gpuq never pushes on top of a queued run. After 30 minutes it tells your
 phone once, and after an hour (`kaggle_queued_stop_s`) it stops the run itself and the job goes back to the
-queue without counting an attempt. After a GPU run, GPU jobs skip Kaggle for 3 hours while CPU jobs go on;
+queue without counting an attempt, so that another lane may take it. A job no other lane may take (pinned to
+Kaggle, started there before, or a CPU job while `colab.cpu_jobs` is off) keeps its place in Kaggle's line for
+24 hours instead (`kaggle_queued_only_stop_s`): on 15 December 2026 Kaggle kept every run, T4
+and CPU, queued for more than an hour, and a job stopped at 60 minutes and pushed again waited from zero
+each time. After a GPU run, GPU jobs skip Kaggle for 3 hours while CPU jobs go on;
 after a CPU run, which says Kaggle has no machine at all, the whole Kaggle lane rests for an hour. Cancel run
 on the page does the same. The 13 hour cut counts from when the run left the queue.
 
