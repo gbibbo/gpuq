@@ -39,6 +39,7 @@ TIMING = {
     "kaggle_status_notify_s": 1800, # this long without an answer from `kaggle kernels status`, tell the phone once
     "kaggle_queued_notify_s": 1800, # a run this long in Kaggle's queue (no machine for it), tell the phone once
     "kaggle_queued_stop_s": 3600,   # a run this long in Kaggle's queue is stopped and its job goes back to the queue
+    "kaggle_queued_only_stop_s": 24 * 3600,  # the same for a job no other lane may take: it keeps its place in line
     "kaggle_no_gpu_cooldown_s": 3 * 3600,  # after a GPU run stopped in the queue, GPU jobs skip Kaggle this long
     "kaggle_no_machine_cooldown_s": 3600,  # after a CPU run stopped in the queue, the whole Kaggle lane rests
     "colab_no_gpu_cooldown_s": 1800, "kaggle_no_quota_cooldown_s": 6 * 3600, "auth_cooldown_s": 3600,
@@ -498,9 +499,14 @@ class Dispatcher:
         weekly quota untouched, because the dispatcher took QUEUED for running and pushed again every 13 h;
         the same day a CPU run waited more than 4 h. So nothing is pushed on top: the phone is told once after
         kaggle_queued_notify_s, and after kaggle_queued_stop_s gpuq stops the run itself and the job goes back
-        to the queue, not counted as an attempt. Cancelled by hand on the page, the same."""
+        to the queue, not counted as an attempt. Cancelled by hand on the page, the same.
+        A job no other lane may take waits kaggle_queued_only_stop_s instead. On 15 December 2026 Kaggle kept
+        every run, T4 and CPU, in its queue for more than an hour, and the job stopped at 60 min
+        and pushed again later waited from zero each time, so a wait longer than an hour could never end."""
         waited = time.time() - lane["since"]
-        if waited >= self.t["kaggle_queued_stop_s"]:
+        only = self._kaggle_only(job)
+        stop_s = self.t["kaggle_queued_only_stop_s"] if only else self.t["kaggle_queued_stop_s"]
+        if waited >= stop_s:
             self._kaggle_stop_or_tell(job, lane, f"Kaggle gave it no machine in {int(waited // 60)} min", "no_gpu",
                                       "queued_stop_failed", "Cancel it by hand")
             return
@@ -509,10 +515,19 @@ class Dispatcher:
         lane["queued_notified"] = True
         with self.lock:
             save_json(self.state_path, self.state)
+        why = ("Only Kaggle may run it, so gpuq leaves it in line, because a new push would wait from zero. "
+               if only else "")
         self.notify("gpuq", f"{job['id']} has waited {int(waited // 60)} min in Kaggle's queue: Kaggle gives it no "
-                    f"machine. gpuq pushes nothing on top of it, and stops it at "
-                    f"{int(self.t['kaggle_queued_stop_s'] // 60)} min if it has not started, and the job then goes "
+                    f"machine. {why}gpuq pushes nothing on top of it, and stops it at "
+                    f"{int(stop_s // 60)} min if it has not started, and the job then goes "
                     f"back to the queue. Its page: https://www.kaggle.com/code/{self.kernel_ref()}")
+
+    def _kaggle_only(self, job: dict) -> bool:
+        """True when no other lane may take the job: pinned to Kaggle, run there before (a job stays on the
+        platform where it started), or not allowed on Colab (a CPU job while colab.cpu_jobs is off)."""
+        if job["platform"] == "kaggle" or self.state["jobs"].get(job["id"], {}).get("attempts"):
+            return True
+        return not jobs.allowed(job, "colab", self.s)
 
     def _kaggle_overdue_watch(self, job: dict, lane: dict) -> bool:
         """A run that does not end (hung, or just slow) keeps the lane and may spend weekly GPU hours until

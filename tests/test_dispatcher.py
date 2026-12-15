@@ -219,7 +219,7 @@ def test_a_run_kaggle_keeps_queued_too_long_is_stopped_by_gpuq_and_goes_back(wor
     # run on the page to cancel it. Now gpuq stops it itself after kaggle_queued_stop_s.
     monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
     set_queue(world, {"id": "g", "cmd": "python job.py", "platform": "kaggle"})
-    d = make(world, monkeypatch, kaggle_queued_stop_s=0)
+    d = make(world, monkeypatch, kaggle_queued_only_stop_s=0)
     run_until(d, lambda r: statuses(r, "g") == ("pending",) and d.state["lanes"]["kaggle"] is None)
     g = d.state["jobs"]["g"]
     assert not g.get("attempts")                                    # not the job's fault
@@ -229,11 +229,40 @@ def test_a_run_kaggle_keeps_queued_too_long_is_stopped_by_gpuq_and_goes_back(wor
     assert any(m.startswith("Kaggle gives no GPU") for m in world["sent"])
 
 
+def test_a_job_only_kaggle_may_run_keeps_its_place_in_kaggles_queue(world, monkeypatch):
+    # 15 December 2026: Kaggle kept every run, T4 and CPU, in its queue for more than an hour.
+    # A job stopped at 60 min and pushed again later waited from zero each time.
+    monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
+    set_queue(world, {"id": "k", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"})
+    d = make(world, monkeypatch, kaggle_queued_stop_s=0, kaggle_queued_notify_s=0)
+    for _ in range(5):
+        d.step()
+    book = json.loads((world["tmp"] / "fake" / "kaggle" / "book.json").read_text())
+    assert d.state["lanes"]["kaggle"]["job"] == "k" and "kernels delete" not in book["calls"]
+    assert book["runs"] == 1 and not d.state.get("unavailable", {}).get("kaggle")
+    told = [m for m in world["sent"] if "in Kaggle's queue" in m]
+    assert len(told) == 1 and "leaves it in line" in told[0] and "1440 min" in told[0]
+
+
+def test_only_a_job_no_other_lane_may_take_waits_in_kaggles_line(world, monkeypatch):
+    s = world["settings"]
+    s["colab"]["cpu_jobs"] = True
+    d = make(world, monkeypatch, settings=s)
+    job = lambda **k: {"id": "j", "platform": "auto", "gpu": "T4", **k}
+    assert d._kaggle_only(job(platform="kaggle"))
+    assert not d._kaggle_only(job())                       # an auto GPU job may go to Colab
+    assert not d._kaggle_only(job(gpu="CPU"))              # Colab takes CPU jobs here
+    s["colab"]["cpu_jobs"] = False
+    assert d._kaggle_only(job(gpu="CPU"))                  # only Kaggle runs CPU jobs
+    d.state["jobs"]["j"] = {"attempts": 1, "platform": "kaggle"}
+    assert d._kaggle_only(job())                           # it ran on Kaggle once: it stays there
+
+
 def test_a_cpu_run_kaggle_keeps_queued_rests_the_whole_kaggle_lane(world, monkeypatch):
     monkeypatch.setenv("FAKE_KAGGLE_QUEUED", "-1")
     set_queue(world, {"id": "c", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"},
               {"id": "c2", "cmd": "python job.py", "gpu": "CPU", "platform": "kaggle"})
-    d = make(world, monkeypatch, kaggle_queued_stop_s=0)
+    d = make(world, monkeypatch, kaggle_queued_only_stop_s=0)
     run_until(d, lambda r: statuses(r, "c") == ("pending",) and d.state["lanes"]["kaggle"] is None)
     for _ in range(3):
         d.step()
